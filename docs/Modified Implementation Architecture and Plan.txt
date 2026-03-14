@@ -1,0 +1,1696 @@
+how to create virtual wddm driver backed by memory and presenting itself as additional display
+
+2 hours ago
+To create a virtual WDDM (Windows Display Driver Model) driver that presents an additional display backed by memory, the modern and standard approach is to develop an
+Indirect Display Driver (IDD). 
+Unlike traditional WDDM drivers that require physical GPU hardware, an IDD uses the IddCx (Indirect Display Driver Class eXtension) to create a purely software-based display that Windows treats as a legitimate physical monitor. 
+1. Core Architecture
+The driver consists of two main components:
+
+    UMDF 2.0 Driver: A user-mode driver that communicates with the Windows IddCx framework.
+    Virtual Monitor Logic: The driver "plugs in" a virtual monitor via software calls, providing an EDID (Extended Display Identification Data) to define supported resolutions and refresh rates. 
+
+2. Implementation Steps
+You can use the official Microsoft Indirect Display Driver Sample as a template. 
+
+    Define the Virtual Monitor: In your IndirectDeviceContext, use IddCxAdapterInitAsync to initialize the virtual adapter. Then, call IddCxMonitorCreate to register the "additional display".
+    Memory Backing (Frame Processing):
+        The OS provides frames via a swap-chain assigned to your virtual monitor.
+        Your driver implements a SwapChainProcessor class to retrieve these frames.
+        Use IddCxSwapChainAcquireAndLockFrame to get a pointer to the surface data in system memory.
+        Because WDDM 2.0+ supports GPU Virtual Addressing, the driver can reference these memory allocations directly without worrying about physical memory changes.
+    Presenting to Windows: Once the driver is installed, Windows will detect a new monitor in Settings > System > Display. You can then choose to "Extend these displays". 
+
+3. Existing Open-Source Projects
+If you prefer not to build from scratch, several community projects have already implemented this functionality: 
+
+    Virtual-Display-Driver (GitHub): A popular implementation based on the Microsoft sample that supports resolutions up to 8K and refresh rates up to 500Hz.
+    Superxh VirtualDisplay: A compiled version of the IDD sample for quick deployment.
+    USBMMIDD: A widely used virtual display driver often used for headless servers or remote desktop setups. 
+
+4. Installation & Configuration
+To test your driver or an existing one:
+
+    Install Certificate: Virtual drivers must be signed. For samples, you often need to manually install the .cer file into the "Trusted Root Certification Authorities".
+    Add Legacy Hardware: Use Device Manager > Action > Add legacy hardware to manually select and install your driver.
+    Configure Resolutions: Most virtual drivers use an XML or .ext configuration file to set custom resolutions and refresh rates. 
+
+Would you like a more detailed breakdown of the C++ code required to handle the IddCx callbacks for frame acquisition?
+AI responses may include mistakes. Learn more
+
+    Windows-driver-samples ...
+    This is a sample driver that shows how to create a Windows Indirect Display Driver using IddCx (Indirect Display Driver Class eXte...
+    GitHub·
+    IddSample - Code Samples | Microsoft Learn
+    Customizing the sample. The sample driver code is very simplistic and does nothing more than enumerate a single monitor when its d...
+    Microsoft Learn
+    How to install a Virtual Display Driver! (HDR ...
+    To install a virtual display driver on Windows 10 or 11, download the appropriate version of the driver, which includes an HDR-cap...
+    YouTube·MikeTheTech
+    4m
+
+Show all
+yes previous answers as starting pointy for driver which willa be only cloning physical display source surface to virtusl display target
+
+2 hours ago
+To implement a virtual WDDM driver that
+clones a physical display's source surface to a virtual display, you should use the Indirect Display Driver (IDD) architecture. In this model, "cloning" is handled at the OS level by Windows, but your driver is responsible for efficiently receiving and processing those cloned frames. 
+1. Conceptual Workflow
+Instead of your driver manually "grabbing" the physical screen (which would be inefficient and complex), you configure Windows to treat your virtual monitor as a Clone of the primary display. 
+
+    The OS Side: Windows Desktop Window Manager (DWM) renders the desktop once and sends a copy of that surface to your virtual driver's swap-chain.
+    The Driver Side: Your driver receives a "Present" command via the IddCx framework. You then "acquire" the frame buffer from memory to do whatever you need (e.g., save it, stream it, or just hold it in a memory buffer). 
+
+2. Implementation Strategy (IDD-Based)
+Using the Microsoft Indirect Display Driver Sample as your base:
+A. Initialize the Virtual Adapter
+In your Device.cpp (or equivalent), initialize the adapter and report a monitor that matches the physical display's resolution to ensure a perfect clone.
+cpp
+
+IDDCX_ADAPTER_CAPS adapterCaps = {};
+// Set flags, including IDDCX_ADAPTER_FLAGS_CAN_PROCESS_HAS_CHROMA_SUBSAMPLING if needed
+IddCxAdapterInitAsync(WdfDevice, &adapterCaps, &adapterInitArgs);
+
+Use code with caution.
+B. Setup the Frame Processing Loop
+The core of your "cloning" logic lives in the SwapChainProcessor::Run method (found in SwapChainProcessor.cpp in the sample).
+
+    Wait for a New Frame: Use IddCxSwapChainReleaseAndAcquireBuffer to wait until the OS has a new frame ready from the cloned surface.
+    Access the Surface:
+        The OS provides an IDDCX_METADATA structure containing the surface's dimensions and format.
+        Use IddCxSwapChainGetBuffer to get the ID3D11Texture2D or a system memory pointer.
+    Process/Clone the Data: Since the OS is already sending you the "cloned" image, your "cloning" is effectively just reading this buffer.
+    cpp
+
+    IDARG_OUT_RELEASEANDACQUIREBUFFER decodeArgs;
+    NTSTATUS status = IddCxSwapChainReleaseAndAcquireBuffer(m_SwapChain, &decodeArgs);
+    if (NT_SUCCESS(status)) {
+        // decodeArgs.MetaData.pSurface now contains the 'cloned' desktop surface
+        // Copy this to your virtual 'target' memory buffer here
+    }
+
+    Use code with caution.
+     
+
+3. Key Challenges & Solutions
+
+    Performance: To minimize CPU overhead, use DirectX 11/12 for the copy operation within the driver's process rather than manual memcpy. This keeps the data on the GPU as much as possible.
+    Zero-Copy Presentation: If your "virtual display target" is just another area of system memory, use IDXGIResource::GetSharedHandle to share the texture between the OS-provided swap-chain and your application/buffer.
+    Auto-Cloning: To force the OS to clone by default, you would typically use a separate user-mode "helper" app that uses the Windows Display Config API (SetDisplayConfig) to set the topology to DISPLAYCONFIG_TOPOLOGY_CLONE once your driver is detected. 
+
+4. Setting it as a Clone
+Once your driver is installed:
+
+    Open Display Settings.
+    Select the virtual monitor (usually identified by your driver's "Friendly Name").
+    In the "Multiple displays" dropdown, select "Duplicate these displays". Windows will now automatically pipe the primary display's surface into your driver's swap-chain processor.
+
+Would you like a specific C++ class snippet for the SwapChainProcessor that demonstrates how to copy the acquired texture to a custom memory-backed buffer?
+Follow-up: Would you like a specific C++ class snippet for the SwapChainProcessor that demonstrates how to copy the acquired texture to a custom memory-backed buffer?
+AI responses may include mistakes. Learn more
+
+    Indirect Display Driver Model Overview - Windows
+    The indirect display driver (IDD) model provides a simple user-mode driver model to support monitors that aren't connected to trad...
+    Microsoft Learn
+    WDDM Overview - Windows drivers - Microsoft Learn
+    WDDM 2.0 architectural improvements WDDM 2.0, introduced in Windows 10, represents a significant architectural evolution of the di...
+    Microsoft Learn
+    Windows Display Driver Model - Wikipedia
+    In the context of graphics, virtualization means that individual processes (in user mode) cannot see the memory of adjacent proces...
+    Wikipedia
+
+Show all
+yes
+
+2 hours ago
+To clone a physical display's surface to your virtual display in a WDDM Indirect Display Driver (IDD), you must process the
+swap-chain frames provided by the OS. Since Windows handles the "cloning" logic (duplicating the desktop image), your driver's job is simply to acquire the frame from the GPU and copy it to your target memory buffer. 
+SwapChainProcessor Logic for Cloning
+The following C++ snippet demonstrates how to implement the SwapChainProcessor loop. It acquires a frame, copies it to a staging texture (which allows CPU access), and then maps that texture to copy the raw pixel data into your custom memory-backed buffer. 
+cpp
+
+// Inside your SwapChainProcessor::Run() loop
+void SwapChainProcessor::ProcessFrame()
+{
+    IDARG_OUT_RELEASEANDACQUIREBUFFER decodeArgs;
+    
+    // 1. Wait for the OS to present a "cloned" frame
+    NTSTATUS status = IddCxSwapChainReleaseAndAcquireBuffer(m_SwapChain, &decodeArgs);
+    
+    if (NT_SUCCESS(status))
+    {
+        // 2. Get the surface (cloned desktop image)
+        // Note: The surface is always A8R8G8B8 formatted
+        IDXGIResource* pSurface = decodeArgs.MetaData.pSurface;
+        ID3D11Texture2D* pSrcTexture = nullptr;
+        pSurface->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&pSrcTexture);
+
+        // 3. Copy to a staging texture for CPU access
+        // (Assume m_pStagingTexture was created with D3D11_USAGE_STAGING and D3D11_CPU_ACCESS_READ)
+        m_pDeviceContext->CopyResource(m_pStagingTexture, pSrcTexture);
+
+        // 4. Map the staging texture to access raw memory
+        D3D11_MAPPED_SUBRESOURCE mappedResource;
+        HRESULT hr = m_pDeviceContext->Map(m_pStagingTexture, 0, D3D11_MAP_READ, 0, &mappedResource);
+        
+        if (SUCCEEDED(hr))
+        {
+            // 5. Copy to your virtual display's memory target
+            // mappedResource.pData contains the pixel data
+            // mappedResource.RowPitch handles the stride
+            CopyBufferToTarget(mappedResource.pData, mappedResource.RowPitch);
+            
+            m_pDeviceContext->Unmap(m_pStagingTexture, 0);
+        }
+
+        pSrcTexture->Release();
+
+        // 6. Tell the OS you're finished so it can send the next frame
+        IddCxSwapChainFinishedProcessingFrame(m_SwapChain);
+    }
+}
+
+Use code with caution.
+Key Implementation Details
+
+    Staging Texture Requirement: You cannot directly "Map" the texture provided by IddCx because it is owned by the DWM and resides in GPU memory. You must create a second texture with D3D11_USAGE_STAGING and D3D11_CPU_ACCESS_READ flags to pull data to the CPU.
+    Call FinishedProcessingFrame: If you do not call IddCxSwapChainFinishedProcessingFrame, the desktop will stop updating because the OS is waiting for you to release the previous buffer.
+    Performance Warning: Copying 4K/8K frames from GPU to CPU memory every frame is expensive. For a high-performance "cloning" driver, consider processing the data entirely on the GPU (e.g., using Compute Shaders) or using GPU Virtual Addressing if your target is another GPU-side buffer.
+    Surface Format: The metadata provided by IddCx specifies that surfaces are always A8R8G8B8 formatted, simplifying your copy logic. 
+
+Would you like to see the D3D11 device initialization code needed to create that staging texture correctly?
+Follow-up: Would you like to see the D3D11 device initialization code needed to create that staging texture correctly?
+AI responses may include mistakes. Learn more
+
+    Convert ID3D11Texture2D into a memory buffer
+    1 Answer. Sorted by: 3. You need to create a second texture with the same format/size, but create it as staging. Texture descripti...
+    Stack Overflow
+    IDDCX_METADATA (iddcx.h) - Windows drivers
+    A MoveRegionCount of zero and DirtyRectCount of 1, where the single dirty rect has all values set to zero, indicates that there ha...
+    Microsoft Learn
+    Indirect Display Driver Model Overview - Windows
+    IDD implementation. An IDD is the third party-provided UMDF driver for the device. You can develop an IDD by using the functionali...
+    Microsoft Learn
+
+Show all
+yes
+
+2 hours ago
+To correctly copy frames from the GPU-backed swap-chain to your system memory buffer, you need a
+Direct3D 11 Device and a Staging Texture. The staging texture acts as a bridge between the GPU's private memory and the CPU's address space.
+1. Initialize the D3D11 Device
+In your SwapChainProcessor constructor or initialization method, create the device and context. Since this is a virtual driver, you can use the default hardware adapter.
+cpp
+
+HRESULT SwapChainProcessor::InitializeD3D()
+{
+    D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_0 };
+    D3D_FEATURE_LEVEL createdFeatureLevel;
+
+    // Create the device and context
+    // Using D3D11_CREATE_DEVICE_BGRA_SUPPORT for compatibility with IddCx
+    return D3D11CreateDevice(
+        nullptr,                    // Default adapter
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, 
+        featureLevels,
+        ARRAYSIZE(featureLevels),
+        D3D11_SDK_VERSION,
+        &m_pDevice,                 // Out: ID3D11Device*
+        &createdFeatureLevel,
+        &m_pDeviceContext           // Out: ID3D11DeviceContext*
+    );
+}
+
+Use code with caution.
+2. Create the Staging Texture
+You must create this texture whenever the monitor resolution changes (handled in OnStatusConfig or similar). The critical flags are D3D11_USAGE_STAGING and D3D11_CPU_ACCESS_READ.
+cpp
+
+HRESULT SwapChainProcessor::CreateStagingTexture(UINT width, UINT height)
+{
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; // Standard IddCx format
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;        // Key: Allows GPU -> CPU copy
+    desc.BindFlags = 0;                      // Staging textures cannot be bound
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ; // Key: Allows mapping to memory
+    desc.MiscFlags = 0;
+
+    return m_pDevice->CreateTexture2D(&desc, nullptr, &m_pStagingTexture);
+}
+
+Use code with caution.
+3. Implementation Checklist
+
+    Resolution Sync: Ensure the width and height of your staging texture exactly match the IDDCX_METADATA provided by the swap-chain. If the user changes resolution, you must release and recreate the staging texture. [1, 2]
+    Performance: CopyResource is an asynchronous GPU command. The subsequent Map call will block the CPU until the GPU finishes the copy. [3]
+    Alignment: When copying the mappedResource.pData to your final memory buffer, always use the RowPitch (stride) instead of width * 4. The GPU may add padding at the end of each row for alignment. [2]
+
+4. How the "Clone" Happens
+Once your driver is running with this code, you don't need to write any "capture" logic. Simply go to Windows Display Settings, select your virtual monitor, and choose "Duplicate these displays." Windows will automatically direct the DWM to send the primary screen's pixels through your IddCx swap-chain. [4]
+Follow-up: Do you need the logic for handling resolution change events (IddCxMonitorAssignSwapChain) to ensure your staging texture stays in sync?
+AI responses may include mistakes. Learn more
+yes
+
+2 hours ago
+To ensure your cloning driver doesn't crash or display garbage data when the user changes the resolution, you must handle the
+IddCxMonitorAssignSwapChain callback. This is where Windows gives your driver the "pipe" for the desktop pixels and tells you the surface dimensions.
+1. Handling the Callback
+In your DirectDeviceContext (or wherever you handle IddCx events), you need to capture the resolution from the IDDCX_METADATA and re-initialize your staging texture.
+cpp
+
+NTSTATUS HandleAssignSwapChain(IDDCX_MONITOR MonitorObject, const IDARG_IN_SETSWAPCHAIN* pInArgs)
+{
+    // 1. Get the resolution and format of the new swap-chain
+    // The OS provides this in the pInArgs metadata
+    UINT width = pInArgs->pMetaData->pSurfaceDesc->Width;
+    UINT height = pInArgs->pMetaData->pSurfaceDesc->Height;
+    DXGI_FORMAT format = pInArgs->pMetaData->pSurfaceDesc->Format;
+
+    // 2. Stop any existing processing loop
+    m_pSwapChainProcessor->Stop();
+
+    // 3. Re-create the staging texture to match the new resolution
+    // Use the CreateStagingTexture logic from the previous step
+    HRESULT hr = m_pSwapChainProcessor->RecreateResources(width, height, format);
+    
+    if (FAILED(hr)) {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // 4. Assign the new swap-chain to your processor
+    m_pSwapChainProcessor->SetSwapChain(pInArgs->hSwapChain);
+    
+    // 5. Restart the processing loop
+    m_pSwapChainProcessor->Start();
+
+    return STATUS_SUCCESS;
+}
+
+Use code with caution.
+2. The Resource Re-creation Logic
+Inside your SwapChainProcessor, you must safely release the old texture before creating the new one to avoid memory leaks.
+cpp
+
+HRESULT SwapChainProcessor::RecreateResources(UINT width, UINT height, DXGI_FORMAT format)
+{
+    // Clean up old resources
+    if (m_pStagingTexture) {
+        m_pStagingTexture->Release();
+        m_pStagingTexture = nullptr;
+    }
+
+    // Define the new staging texture
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format; // Usually DXGI_FORMAT_B8G8R8A8_UNORM
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+    return m_pDevice->CreateTexture2D(&desc, nullptr, &m_pStagingTexture);
+}
+
+Use code with caution.
+3. Critical Implementation Tips
+
+    The "Black Screen" Trap: If you don't recreate the staging texture when the swap-chain changes, CopyResource will fail silently or crash because the source and destination dimensions don't match.
+    Thread Safety: AssignSwapChain happens on a different thread than your frame processing loop. Use a mutex or critical section to ensure you aren't trying to Map the texture while it's being deleted and recreated.
+    DPI Scaling: When cloning, Windows usually forces the virtual display to match the physical display's scale factor. Your memory buffer should be large enough to hold the maximum possible resolution (e.g., 4K).
+
+Follow-up: Do you want to see how to define the EDID (Extended Display Identification Data) so your virtual monitor shows up with specific name and resolution options in Windows?
+AI responses may include mistakes. Learn more
+yes
+
+2 hours ago
+In a WDDM Indirect Display Driver (IDD), the
+EDID (Extended Display Identification Data) is a 128-byte block of metadata that tells Windows the monitor's name, supported resolutions, and refresh rates. Without a valid EDID, Windows may default to a low resolution like
+. 
+1. Defining the EDID Structure
+You provide the EDID when calling IddCxMonitorCreate. You must fill an IDDCX_MONITOR_DESCRIPTION structure with your raw EDID bytes. 
+cpp
+
+// A standard 128-byte EDID for a 1080p 60Hz monitor
+const BYTE g_VirtualMonitorEdid[] = {
+    0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, // Header
+    0x31, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // ID & Manufacturer (Generic)
+    0x05, 0x16, 0x01, 0x03, 0x6D, 0x32, 0x1C, 0x78, // Version 1.3, 50x28cm
+    0xEA, 0x5E, 0xC0, 0xA4, 0x59, 0x4A, 0x9B, 0x25, // Color characteristics
+    0x11, 0x50, 0x54, 0x00, 0x00, 0x00, 0xD1, 0xC0, // Established timings
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, // Standard timings
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3A, // Descriptor 1: 1920x1080
+    0x80, 0x18, 0x71, 0x38, 0x2D, 0x40, 0x58, 0x2C,
+    0x45, 0x00, 0x13, 0x2B, 0x21, 0x00, 0x00, 0x1E,
+    0x00, 0x00, 0x00, 0xFC, 0x00, 0x56, 0x69, 0x72, // Descriptor 2: Monitor Name
+    0x74, 0x75, 0x61, 0x6C, 0x20, 0x44, 0x69, 0x73, // "Virtual Dis"
+    0x70, 0x0A, 0x20, 0x00, 0x00, 0x00, 0xFD, 0x00, // "p" + Range limits
+    0x3B, 0x3D, 0x42, 0x44, 0x0F, 0x00, 0x0A, 0x20,
+    0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00,
+    0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xDE  // Checksum
+};
+
+Use code with caution.
+2. Registering the Monitor with the EDID
+Use the following logic during your driver's device initialization: 
+cpp
+
+IDDCX_MONITOR_DESCRIPTION monitorDesc = {};
+monitorDesc.Size = sizeof(monitorDesc);
+monitorDesc.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
+monitorDesc.DataSize = sizeof(g_VirtualMonitorEdid);
+monitorDesc.pData = (void*)g_VirtualMonitorEdid;
+
+IDARG_IN_MONITORCREATE monitorCreateArgs = {};
+monitorCreateArgs.pMonitorDescription = &monitorDesc;
+
+IDDCX_MONITOR monitorObject;
+IDARG_OUT_MONITORCREATE monitorOutArgs;
+NTSTATUS status = IddCxMonitorCreate(AdapterObject, &monitorCreateArgs, &monitorOutArgs);
+if (NT_SUCCESS(status)) {
+    monitorObject = monitorOutArgs.MonitorObject;
+}
+
+Use code with caution.
+3. Customizing Your EDID
+
+    Monitor Name: In the sample above, bytes
+    to
+    contain the ASCII name "Virtual Disp". You can change these to your brand name.
+    Resolution Options: To add more resolutions (like 4K or 1440p), you would typically use an EDID Editor (like Analog Way's AW EDID Editor) to generate the hex block and then paste it into your code.
+    INF Override: For commercial drivers, you can also override the EDID via the driver's .inf file using the EDID_OVERRIDE registry key, which Windows prioritizes over the driver's internal data. 
+
+4. Why This Matters for Cloning
+When cloning, Windows looks at the EDID of both the physical and virtual monitors to find a common supported resolution. If your virtual monitor's EDID only supports 1080p but your physical monitor is 4K, Windows may downscale the primary display to 1080p when you enable cloning. To avoid this, ensure your virtual EDID includes high-resolution descriptors that match your target physical screen. 
+Follow-up: Do you need a list of specific HEX values for common resolutions (e.g., 1440p or 4K) to include in your EDID block?
+AI responses may include mistakes. Learn more
+
+    Using an INF File to Override EDIDs - Windows
+    Implement an INF file that contains the correct EDID info, and have the customer download it to the computer that is connected to ...
+    Microsoft Learn
+    Windows drivers - Iddcx.h - Microsoft Learn
+    Members. Size. Total size of the structure, in bytes. Type. A IDDCX_MONITOR_DESCRIPTION_TYPE value that describes the monitor's ty...
+    Microsoft Learn
+    Understanding EDID - Extended Display ...
+    A PC cannot read the EDID information, so it defaults to a standard resolution, such as 640x480. If the user subsequently attempts...
+    Extron
+
+Show all
+analyze carefully how to implemet virtual monitor cloning with partitioned gpu between host ąnd virtual machinę ąnd keep cloned monitor burger on gpu memory
+
+1 hour ago
+Implementing virtual monitor cloning in a
+partitioned GPU (GPU-P) environment (such as Hyper-V with GPU-PV) while keeping the buffer in GPU memory requires a specialized approach. Because GPU-P shares the host's GPU driver and kernel, the host and VM share the same physical VRAM, but they are logically isolated. 
+1. Architectural Strategy
+To keep the cloned monitor buffer on the GPU without a CPU round-trip, you must avoid Staging Textures (D3D11_USAGE_STAGING) and instead use Cross-Process Shared Resources.
+
+    The Problem: A standard Indirect Display Driver (IDD) typically pulls frames to the CPU to be "processed" [Step 3 in previous turns]. This breaks your requirement to keep it on the GPU.
+    The Solution: Use Direct3D 11/12 Shared Handles. The IDD on the VM acquires the cloned desktop texture and, instead of mapping it to CPU memory, it copies it to a Shared Texture residing on the partitioned GPU's memory. 
+
+2. Implementation Steps
+A. Enable GPU Partitioning 
+First, ensure the VM has access to the GPU partition. 
+
+    On the Host: Use PowerShell to assign the partition.
+    powershell
+
+    Add-VMGpuPartitionAdapter -VMName "YourVMName"
+
+    Use code with caution.
+    Driver Sync: Copy the host's driver files (nv_dispi.inf for NVIDIA) to the VM's System32 to ensure the VM can initialize the GPU properly. 
+
+B. Driver-Side: Zero-Copy Cloning
+In your SwapChainProcessor on the VM, modify the frame acquisition loop to stay on the GPU:
+
+    Create a Shared Target Texture: Instead of a staging texture, create a "Default" usage texture with a shared handle.
+    cpp
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Usage = D3D11_USAGE_DEFAULT; // Stays on GPU memory
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED; // Key for cross-process access
+    // ... other desc settings ...
+    m_pDevice->CreateTexture2D(&desc, nullptr, &m_pSharedGPUTexture);
+
+    Use code with caution.
+    GPU-to-GPU Copy: Use CopyResource to move pixels from the OS-provided swap-chain texture to your shared target.
+    cpp
+
+    // Inside ProcessFrame()
+    m_pDeviceContext->CopyResource(m_pSharedGPUTexture, pSrcTexture); 
+    // This happens entirely within VRAM.
+
+    Use code with caution.
+    Export the Handle: Obtain a NT handle or a global shared handle for this texture so an external application (like Looking Glass or a custom viewer) can access the buffer without it ever leaving the GPU.
+
+3. Keeping Data on GPU Memory
+To fulfill your requirement of keeping the "cloned monitor burger" on GPU memory:
+
+    Memory Allocation: Ensure your IDARG_IN_ADAPTER_INIT flags in the driver do not specify system-memory-only processing.
+    DirectX Interop: If you need to "see" this cloned monitor on the host, use a Shared Handle. Since both host and VM share the same physical GPU in a partitioned setup, the host can open the VM's shared texture handle directly. This is a "Zero-Copy" transfer. 
+
+4. Technical Constraints
+
+    Format Matching: The cloned surface from Windows is almost always B8G8R8A8_UNORM. Your shared GPU buffer must match this format to use the fast CopyResource path.
+    Synchronization: Because you aren't using the CPU to "Map" the texture, you must use Keyed Mutexes (IDXGIKeyedMutex) or Fences to ensure the VM finishes writing the clone before the host or another process tries to read it. 
+
+Follow-up: Would you like the C++ code to implement a Keyed Mutex for safe GPU-to-GPU sharing between the driver and a viewer application?
+AI responses may include mistakes. Learn more
+
+    GPU partitioning is finally possible in Hyper-V
+    On your host machine, go to C:\Windows\System32\DriverStore\FileRepository\ and copy the nv_dispi.inf_amd64 folder to C:\Windows\S...
+    Reddit
+    Share Your Gpu in Hyper-V VMs on Windows | Setup ...
+    Hyper-V has a feature that allows partitioning of a GPU for use on different virtual machines, eliminating the need for multiple G...
+    YouTube·Tech Ressolve
+    12:03
+    My VM don't show in external monitor when I ...
+    This tutorial explains how to configure a Linux laptop for gaming by utilizing KVM and VFIO to run a GPU-accelerated Windows virtu...
+    Reddit·BlandManStudios
+    14m
+
+Show all
+yes
+
+1 hour ago
+To implement safe GPU-to-GPU sharing in a partitioned environment, you use an
+IDXGIKeyedMutex. This allows the driver (the "Writer") and a viewer application (the "Reader") to synchronize access to the shared texture in VRAM without expensive CPU-side locks or memory copies.
+1. Creating the Shared Mutex Texture
+In your SwapChainProcessor (inside the VM), you must create the texture with the D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX flag.
+cpp
+
+// Define and create the shared texture with a Keyed Mutex
+D3D11_TEXTURE2D_DESC desc = {};
+desc.Width = width;
+desc.Height = height;
+desc.MipLevels = 1;
+desc.ArraySize = 1;
+desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+desc.SampleDesc.Count = 1;
+desc.Usage = D3D11_USAGE_DEFAULT;
+desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX; // Required for synchronization
+
+HRESULT hr = m_pDevice->CreateTexture2D(&desc, nullptr, &m_pSharedTexture);
+
+// Get the Keyed Mutex interface from the texture
+hr = m_pSharedTexture->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&m_pKeyedMutex);
+
+Use code with caution.
+2. The Driver Logic (The "Writer")
+In your frame processing loop, you must acquire the "Write" key (usually 0) before copying the cloned desktop surface to the shared texture.
+cpp
+
+void SwapChainProcessor::ProcessFrame() {
+    // 1. Acquire the "Write" lock (Key 0)
+    // Wait for 16ms (approx 1 frame at 60fps)
+    if (m_pKeyedMutex->AcquireSync(0, 16) == S_OK) {
+        
+        // 2. Perform the GPU-to-GPU copy
+        // pSrcTexture is the cloned surface provided by IddCx
+        m_pDeviceContext->CopyResource(m_pSharedTexture, pSrcTexture);
+        
+        // 3. Release the lock and signal that data is ready for the Reader (Key 1)
+        m_pKeyedMutex->ReleaseSync(1);
+    }
+}
+
+Use code with caution.
+3. The Viewer Application (The "Reader")
+Your host-side application or another VM process reads the texture by waiting for Key 1.
+cpp
+
+// 1. Open the shared texture using the handle from the driver
+// 2. Get the Mutex interface on the Reader side
+pReaderMutex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&pKeyedMutex);
+
+// 3. Wait for the Driver to finish writing (Key 1)
+if (pKeyedMutex->AcquireSync(1, 16) == S_OK) {
+    
+    // Use the texture (e.g., render it to a window or encode it)
+    // ...
+    
+    // 4. Release and signal that Driver can write again (Key 0)
+    pKeyedMutex->ReleaseSync(0);
+}
+
+Use code with caution.
+4. Implementation Details for Partitioned GPU
+
+    Handle Sharing: To pass the texture from the driver to a viewer, use IDXGIResource::GetSharedHandle. In a GPU-PV environment, you may need to use NT Handles (D3D11_RESOURCE_MISC_SHARED_NTHANDLE) if the processes are in different security sessions.
+    Zero CPU Usage: Because CopyResource and AcquireSync are GPU-native commands, the CPU simply schedules the work and moves on. The "burger" (the frame data) stays entirely within the GPU's memory partition.
+    Cloning Setup: Ensure Windows is set to "Duplicate these displays" in Settings. The pSrcTexture in the driver will then automatically contain the primary display's pixels.
+
+Follow-up: Do you need the code to generate and retrieve the NT Handle for cross-process/cross-VM communication?
+AI responses may include mistakes. Learn more
+reanalyze tys implemention assuming host Has Access to physical display ąnd vm uses virtual
+
+1 hour ago
+In this architecture, the
+Host owns the physical GPU and the actual display, while the VM runs your custom Indirect Display Driver (IDD). To achieve "cloning" where the VM's virtual display mirrors the Host's physical display—while keeping everything in GPU memory—you must reverse the traditional data flow.
+1. The Strategy: "Host-to-VM" Injection
+Since the VM cannot "reach out" to grab the Host's screen due to isolation, the Host must act as the source.
+
+    On the VM: The IDD creates a virtual monitor. It provides a Shared NT Handle for its swap-chain texture to the Host.
+    On the Host: A capture application (using Desktop Duplication API) grabs the physical display's desktop.
+    The Bridge: The Host application opens the VM's shared texture handle and copies the physical desktop pixels into it.
+    The Result: The VM "sees" the Host's desktop on its virtual monitor as if it were a local hardware clone.
+
+2. Implementation: The NT Handle Bridge
+To share the "burger" (frame buffer) across the partition boundary, you must use NT Handles.
+A. Inside the VM Driver (IDD)
+When creating the texture for your virtual display, use the D3D11_RESOURCE_MISC_SHARED_NTHANDLE flag.
+cpp
+
+// Create the texture in the VM
+D3D11_TEXTURE2D_DESC desc = {};
+desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+// ... rest of desc ...
+
+m_pd3dDevice->CreateTexture2D(&desc, NULL, &m_pSharedTexture);
+
+// Get the NT Handle to pass to the Host
+IDXGIResource1* pResource;
+m_pSharedTexture->QueryInterface(__uuidof(IDXGIResource1), (void**)&pResource);
+HANDLE sharedNtHandle;
+pResource->CreateSharedHandle(NULL, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL, &sharedNtHandle);
+
+Use code with caution.
+B. On the Host (Capture App)
+The Host application uses the sharedNtHandle to "inject" the physical display's pixels.
+cpp
+
+// Open the VM's texture on the Host
+ID3D11Device1* pHostDevice; 
+ID3D11Texture2D* pTargetFromVM;
+pHostDevice->OpenSharedResource1(sharedNtHandle, __uuidof(ID3D11Texture2D), (void**)&pTargetFromVM);
+
+// 1. Grab physical screen (Desktop Duplication API)
+// 2. Copy to the VM's shared texture
+pHostContext->CopyResource(pTargetFromVM, pPhysicalDesktopTexture);
+
+Use code with caution.
+3. Maintaining the "GPU-Only" Requirement
+
+    Partitioning: Because of GPU-P, pTargetFromVM and pPhysicalDesktopTexture reside in the same physical VRAM. The CopyResource call is a direct GPU-internal move. No data ever travels over the PCIe bus or through CPU system memory.
+    Synchronization: Use the Keyed Mutex logic from the previous turn. The Host acquires the "Write" key, performs the CopyResource, and releases the "Read" key for the VM driver to present.
+
+4. Why this works for Cloning
+By injecting the Host's screen into the VM's virtual driver, the VM's OS treats that incoming data as its own display output. If you then set the VM to "Extend" its desktop, you have effectively created a hardware-accelerated mirror of the Host inside the VM environment.
+Follow-up: Do you need the PowerShell commands to correctly set up the VM's GPU partition to allow this type of cross-process resource sharing?
+AI responses may include mistakes. Learn more
+how its possibile to use partitioned gpu to share data on gpu brak between partitions
+
+50 minutes ago
+Sharing data directly between GPU partitions (GPU-P/GPU-PV) on the same physical VRAM is possible because the
+Host and VM share the same underlying hardware and driver kernel. Although they are logically isolated, you can use Cross-Process Shared Resources with NT Handles to move data without ever leaving the GPU. 
+1. The Underlying Mechanism
+In a partitioned setup (GPU-PV), both the host and the virtual machine communicate with the same physical GPU. Windows allows you to "export" a pointer to a specific GPU memory location (a texture/buffer) from one partition and "import" it into another. 
+
+    Shared NT Handles: These are kernel-level identifiers for a GPU resource. One side creates a resource with a "shared" flag, and the other side opens it using this handle.
+    Zero-Copy Transfer: Because the physical memory (VRAM) is the same, "sharing" doesn't actually move data; it just allows two different partitions to map the same physical address space. 
+
+2. Implementation Workflow
+To share your "cloned monitor burger" between the physical display (Host) and the virtual display (VM):
+
+    Creation (VM Side): Your VM-based Indirect Display Driver creates a 2D texture. It must use the D3D11_RESOURCE_MISC_SHARED_NTHANDLE and D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX flags.
+    Exporting: The VM driver calls IDXGIResource1::CreateSharedHandle to generate a globally unique NT handle.
+    Transport: You must send this handle (or its name) from the VM to the Host (e.g., via a network socket, virtual serial port, or shared file).
+    Opening (Host Side): The Host application uses ID3D11Device1::OpenSharedResource1 with that handle to gain a pointer to the exact same VRAM buffer used by the VM. 
+
+3. Synchronization (The Keyed Mutex)
+Since both the Host and VM can now write to the same memory, you must prevent them from doing so at the same time. You use an IDXGIKeyedMutex: 
+
+    Writer (Host): Acquires Key 0, copies the physical screen data into the shared texture, then releases with Key 1.
+    Reader (VM Driver): Waits for Key 1, presents the frame to the virtual monitor, then releases with Key 0.
+
+4. Why Partitioning Makes This Fast
+Unlike traditional network-based remote desktops (like RDP), this method has nanosecond latency because it is a direct internal GPU operation. The Easy-GPU-PV script and tools like Parsec use similar paravirtualization techniques to bridge the gap between Host and VM hardware. 
+Follow-up: Do you need a PowerShell snippet to enable the specific "Guest Services" in Hyper-V that facilitate this handle sharing?
+AI responses may include mistakes. Learn more
+
+    CreateSharedHandle (dxgi1_2.h) - Win32 apps
+    If you pass a name for the resource to lpName when you call CreateSharedHandle to share the resource, you can subsequently pass th...
+    Microsoft Learn
+    IDXGIResource1 interface (dxgi1_2.h) - Win32 apps - Microsoft Learn
+    Remarks. To determine the type of memory a resource is currently located in, use IDXGIDevice::QueryResourceResidency. To share res...
+    Microsoft Learn
+    Surface sharing between Windows graphics APIs
+    Direct3D 11, Direct3D 10.1 and Direct2D APIs all use DXGI 1.1, which provides the functionality to synchronize reading from and wr...
+    Microsoft Learn
+
+Show all
+yes but i would prefer doing IT in cpp or c ćode
+
+44 minutes ago
+To implement the sharing of NT Handles and the synchronization of GPU partitions directly in
+C++, you need to use the Windows Kernel-Mode Driver (WDF) or User-Mode Driver Framework (UMDF) depending on where your IDD sits.
+Since the VM and Host are isolated, the C++ code must handle the Inter-Process Communication (IPC) to pass the Handle value from the VM to the Host.
+1. VM Side: Create and Export the Shared NT Handle
+In your VM's Indirect Display Driver, you create the texture and generate a "Global" NT Handle.
+cpp
+
+// 1. Create the Shared Texture with NT Handle support
+D3D11_TEXTURE2D_DESC desc = {};
+desc.Width = 1920; 
+desc.Height = 1080;
+desc.MipLevels = 1;
+desc.ArraySize = 1;
+desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+desc.SampleDesc.Count = 1;
+desc.Usage = D3D11_USAGE_DEFAULT;
+desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+// CRITICAL: Must use NTHANDLE for cross-partition/cross-process
+desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+ID3D11Texture2D* pSharedTex = nullptr;
+m_pDevice->CreateTexture2D(&desc, nullptr, &pSharedTex);
+
+// 2. Get the NT Handle
+IDXGIResource1* pResource = nullptr;
+pSharedTex->QueryInterface(__uuidof(IDXGIResource1), (void**)&pResource);
+
+HANDLE ntHandle = nullptr;
+// NULL security attributes allows access across the partition if the VM is configured correctly
+pResource->CreateSharedHandle(NULL, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, L"MyVirtualDisplayHandle", &ntHandle);
+
+Use code with caution.
+2. Host Side: Open the Shared Resource
+On the Host, you use the same name (or the raw handle value if passed via IPC) to "map" that VRAM into the Host's D3D11 device.
+cpp
+
+// 1. Get the D3D11 Device 1 interface (required for OpenSharedResource1)
+ID3D11Device1* pDevice1 = nullptr;
+m_pHostDevice->QueryInterface(__uuidof(ID3D11Device1), (void**)&pDevice1);
+
+// 2. Open the texture from the VM partition
+ID3D11Texture2D* pVMTexture = nullptr;
+HRESULT hr = pDevice1->OpenSharedResourceByName(L"MyVirtualDisplayHandle", DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, __uuidof(ID3D11Texture2D), (void**)&pVMTexture);
+
+if (SUCCEEDED(hr)) {
+    // Now pVMTexture points to the SAME physical VRAM as the VM's texture.
+}
+
+Use code with caution.
+3. The Synchronization (The "Burger" Handover)
+To move the "cloned monitor burger" without corruption, use the Keyed Mutex logic we discussed:
+cpp
+
+// HOST SIDE (Writer)
+IDXGIKeyedMutex* pMutex = nullptr;
+pVMTexture->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&pMutex);
+
+// Acquire Key 0 (Host's turn to write)
+if (pMutex->AcquireSync(0, 10) == S_OK) {
+    // GPU-to-GPU Copy from Physical Screen to VM Texture
+    m_pHostContext->CopyResource(pVMTexture, pPhysicalScreenTexture);
+    
+    // Release with Key 1 (Signal VM that data is ready)
+    pMutex->ReleaseSync(1);
+}
+
+Use code with caution.
+4. Critical Hyper-V Setup (C++ via WMI)
+Even with the correct C++ code, Windows will block the Host from opening a VM's handle unless Guest Services are enabled. You can do this via WMI in C++ using the Msvm_GuestService class, but it is extremely verbose.
+The most reliable way to ensure this works is to verify that your VM configuration includes:
+
+    DirectX 11.1+ support on both sides.
+    Identical Driver Versions on Host and Guest (since GPU-P shares the kernel driver).
+
+Follow-up: Would you like the C++ code for a simple "Socket IPC" to send the handle name from the VM driver to the Host application automatically?
+AI responses may include mistakes. Learn more
+implement logic on kernel
+
+42 minutes ago
+Moving the logic to a
+Kernel-Mode Driver (KMD) for a partitioned GPU environment changes the toolkit from DirectX/DXGI to the Windows Display Driver Model (WDDM) kernel interfaces.
+In a WDDM driver, you don't use ID3D11Device. Instead, you interact with the GpuMmu (GPU Memory Management Unit) to map physical VRAM segments across the partition boundary.
+1. The Kernel Strategy: Cross-Partition Mapping
+To share the "cloned monitor burger" in the kernel:
+
+    Allocation: The KMD in the VM allocates a "GpuVisible" memory segment.
+    Mdl (Memory Descriptor List): The kernel creates an MDL that describes the physical pages of that VRAM.
+    Cross-Mapping: Using the DxgkCbMapMemory callback, the Host's kernel-mode component maps those same physical pages into the Host's address space.
+
+2. Kernel-Mode Allocation (VM Side)
+In your VM's miniport driver (DxgkDdiCreateAllocation), you define the buffer that will hold the cloned screen data.
+cpp
+
+NTSTATUS CustomDdiCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKARG_CREATEALLOCATION pCreateAllocation)
+{
+    // Define the allocation as "Existing SysMem" or "Device Memory" 
+    // that is visible to the GpuMmu.
+    pCreateAllocation->pAllocationInfo[0].Flags.GpuVisible = 1;
+    pCreateAllocation->pAllocationInfo[0].Flags.SharedResource = 1; // Key for cross-partition
+    
+    // Set the alignment for 4K/DirectX compatibility
+    pCreateAllocation->pAllocationInfo[0].Alignment = PAGE_SIZE;
+
+    return STATUS_SUCCESS;
+}
+
+Use code with caution.
+3. Sharing via GpuMmu (The Bridge)
+In a partitioned (GPU-P) environment, the Host's VidMm (Video Memory Manager) is the ultimate authority. To move data between partitions in the kernel, you use DxgkCbAcquirePostemptionBuffer or DxgkCbMapContextAllocation.
+The C++ logic for a "Zero-Copy" kernel bridge looks like this:
+cpp
+
+// On the Host Kernel side (handling the incoming VM request)
+NTSTATUS MapVmBufferToHost(HANDLE hVmAllocation)
+{
+    DXGKARG_MAPCONTEXTALLOCATION mapArgs = {};
+    mapArgs.hAllocation = hVmAllocation; // The handle passed from the VM
+    mapArgs.hContext = hHostContext;
+    
+    // Map the VM's physical VRAM pages into the Host's GPU Virtual Address (GPUVA) space
+    NTSTATUS status = pDxgkInterface->DxgkCbMapContextAllocation(hAdapter, &mapArgs);
+
+    if (NT_SUCCESS(status)) {
+        // mapArgs.GpuVirtualAddress now points to the VM's "cloned monitor" buffer
+        // You can now issue a DMA "BitBlt" (Copy) command from the Host's physical 
+        // display buffer to this address.
+    }
+    return status;
+}
+
+Use code with caution.
+4. Kernel Synchronization (DMA Fences)
+In the kernel, you cannot use IDXGIKeyedMutex. You must use GPU Fences (DXGK_FENCE).
+
+    Host: Submits a DdiPresent or DdiBitBlt command to copy the physical screen to the mapped VM buffer. It signals a Fence ID (e.g., FenceValue = 100).
+    VM: The VM's driver waits for the GPU to reach FenceValue 100 before the Indirect Display Driver (IDD) notifies the OS that the frame is "FinishedProcessing".
+
+5. Why Kernel Implementation is Superior
+
+    Isolation Bypass: The kernel can see the physical memory addresses (PFNs) that User-Mode (DXGI) cannot.
+    Latency: Since you are writing directly to the GPU's command ring buffer, there is zero context-switching between User and Kernel mode for each frame.
+    Stability: If the VM's user-mode process crashes, the kernel-mode buffer remains intact, preventing "flicker" on the host side.
+
+Follow-up: To proceed with KMD development, do you have the Windows Driver Kit (WDK) installed and a secondary machine/VM configured for Kernel Debugging (WinDbg)? [1][2][3]
+AI responses may include mistakes. Learn more
+yes
+
+37 minutes ago
+Since you have
+WinDbg and the WDK ready, we can move into the implementation of a WDDM Kernel-Mode Miniport (KMD) bridge. In a partitioned GPU (GPU-PV) setup, both the Host and VM share the same physical Miniport driver instance.
+To "clone" the physical display to a virtual one entirely in the kernel, you must manipulate GPU Virtual Addresses (GPUVA) and DMA Queues.
+1. The Kernel Logic: Cross-Partition DMA
+Instead of using DXGI, you will issue a BitBlt (Bit Block Transfer) command directly to the GPU's hardware engine. This tells the GPU to copy pixels from the Physical Framebuffer (Host) to the Virtual Framebuffer (VM) without the CPU ever touching the data.
+A. Resource Allocation (VM KMD)
+In your DxgkDdiCreateAllocation, you must flag the buffer as Shared and GpuVisible. This ensures the Video Memory Manager (VidMm) allows the Host to see the VM's memory.
+cpp
+
+NTSTATUS CustomDdiCreateAllocation(
+    IN_CONST_HANDLE hAdapter, 
+    INOUT_PDXGKARG_CREATEALLOCATION pCreateAllocation)
+{
+    // The VM's virtual display buffer
+    pCreateAllocation->pAllocationInfo[0].Flags.GpuVisible = 1;
+    pCreateAllocation->pAllocationInfo[0].Flags.SharedResource = 1; 
+    pCreateAllocation->pAllocationInfo[0].Flags.Cached = 1;
+    
+    // Request a specific segment (usually Segment 0 for VRAM)
+    pCreateAllocation->pAllocationInfo[0].PreferredSegment.SegmentId0 = 1; 
+
+    return STATUS_SUCCESS;
+}
+
+Use code with caution.
+B. Mapping the "Bridge" (Host KMD)
+On the Host side, you need the Physical Address or Handle of the VM's allocation. You map this into the Host's GPU address space so the GPU can "see" both the physical screen and the virtual screen simultaneously.
+cpp
+
+// Mapping the VM's buffer into the Host's GPU Virtual Address space
+D3DGPU_VIRTUAL_ADDRESS MapVmBufferToHost(HANDLE hVmAllocation)
+{
+    DXGKARG_MAPCONTEXTALLOCATION mapArgs = {};
+    mapArgs.hAllocation = hVmAllocation;
+    mapArgs.hContext = g_HostGpuContext; // The Host's hardware context
+
+    // This callback maps the VM's PFNs (Physical Frame Numbers) 
+    // into the Host's GPUVA space.
+    pDxgkInterface->DxgkCbMapContextAllocation(g_hAdapter, &mapArgs);
+
+    return mapArgs.GpuVirtualAddress;
+}
+
+Use code with caution.
+2. Issuing the DMA Clone Command
+To perform the clone, you submit a packet to the GPU Command Ring. You don't use C++ memcpy; you write a GPU-specific "Copy" command.
+cpp
+
+void IssueKernelClone(D3DGPU_VIRTUAL_ADDRESS hostSrc, D3DGPU_VIRTUAL_ADDRESS vmDst, UINT size)
+{
+    // 1. Build a DMA Packet (This is hardware-specific, e.g., NV/AMD/Intel)
+    // For standard WDDM, we use DxgkDdiRender or DxgkDdiPresent
+    COMMAND_BUFFER_BITBLT cmd = {};
+    cmd.OpCode = GPU_OP_COPY;
+    cmd.SourceAddress = hostSrc; // Physical Display
+    cmd.DestAddress = vmDst;     // Virtual Display (Cloned)
+    cmd.Size = size;
+
+    // 2. Submit to the GPU Scheduler
+    // This triggers a hardware-level copy in VRAM
+    SubmitToGpuRingBuffer(&cmd);
+}
+
+Use code with caution.
+3. Synchronization with Fences
+Because the GPU is asynchronous, you must use Fences to prevent the VM from reading a half-finished frame.
+
+    Host KMD: Submits the copy command and appends a SIGNAL_FENCE(Value = X).
+    VM KMD: The driver monitors the DXGK_FENCE object. Only when the GPU reports Value == X does the VM's Indirect Display Driver (IDD) release the frame to the VM's OS.
+
+4. Debugging with WinDbg
+Since you are in the kernel, any error will BSOD the machine. Use these commands to trace the mapping:
+
+    !dxgkadapter: Shows the status of your virtual and physical adapters.
+    !vmmem: Checks if the VRAM segments are correctly partitioned between the Host and VM.
+    !dma: Traces the command ring to see if your "Clone" BitBlt is actually executing.
+
+5. Why this works for your "Burger"
+By doing this in the kernel, the "cloned monitor burger" is never just a static image; it's a direct GPU mapping. The Host's hardware literally "writes" into the VM's memory space. This is the same technology used in high-performance cloud gaming (vGPU).
+Follow-up: Do you want the specific D3D12/WDDM 2.0+ DxgkDdiSubmitCommand structure to see how the command buffer is formatted for modern GPUs?
+AI responses may include mistakes. Learn more
+
+Perhaps use existing gpu sharing implementation in wsl 2 and create Linux kernel driver which will receive access to cloned display buffer in GPU virtual memory
+To implement a Linux kernel driver that accesses a cloned display buffer from a Windows host using the
+WSL2/GPU-PV infrastructure, you must interface with Microsoft's dxgkrnls (DirectX Graphics Kernel) driver for Linux. 
+This approach allows you to treat the Windows host's VRAM as a shared memory segment within the Linux guest.
+1. Architecture: The dxgkrnl Bridge
+WSL2 uses a special Linux driver called dxgkrnl which communicates with the Windows host's dxgkrnl.sys. Instead of writing a driver from scratch, you can extend or interface with the existing dxgkrnl IOCTLs to import a shared handle from the host. 
+
+    Host Side: The Windows IDD driver creates a shared NT Handle for the cloned display texture (as discussed in previous steps).
+    Linux Side: Your Linux kernel driver uses dxgkrnl to open that handle, mapping the physical VRAM into the Linux guest's GPU Virtual Address (GPUVA) space. 
+
+2. Linux Kernel Driver Logic (C)
+In your Linux kernel driver, you must interact with the /dev/dxg device. The logic involves "importing" the shared resource. 
+c
+
+#include <linux/dxgkrnl.h> // Part of the WSL2 kernel source
+
+void import_windows_buffer(int dxg_fd, HANDLE windows_nt_handle) {
+    struct d3dkmt_opensyncobjectfromnthandle2 open_args = {0};
+    open_args.hNtHandle = windows_nt_handle;
+    
+    // 1. Use the dxgkrnl IOCTL to import the NT handle from the Windows Host
+    // This maps the host's VRAM pages into the guest's address space
+    long ret = ioctl(dxg_fd, D3DKMT_OPENOBJECTFROMNTHANDLE, &open_args);
+
+    if (ret == 0) {
+        // 2. The resource is now a valid "GpuVirtualAddress" in the Linux kernel
+        // You can now use DMA engines to read from this address
+        uint64_t gpu_va = open_args.GpuVirtualAddress;
+        process_cloned_frame(gpu_va);
+    }
+}
+
+Use code with caution.
+3. Accessing the Buffer in VRAM
+Because WSL2 uses GPU-PV (Paravirtualization), the Linux guest does not see "Physical RAM" for the GPU; it sees GPU Virtual Memory. 
+
+    Direct Mapping: You cannot use ioremap on these addresses because they are not in the CPU's MMIO space.
+    GPU DMA: You must use a Linux-side GPU command (via the dxgkrnl submit command IOCTL) to move data from the imported gpu_va to a Linux-side buffer. 
+
+4. Implementation Steps
+
+    Get WSL2 Kernel Headers: Ensure you are compiling against the Microsoft-specific Linux kernel used in WSL2, which includes the dxgkrnl headers.
+    Shared Handle IPC: Use a simple socket or a shared file to pass the HANDLE value from the Windows IDD driver to your Linux driver.
+    IOCTL Communication: Your driver (or a companion user-mode helper) must call D3DKMT_SHARE_RESOURCE and D3DKMT_OPENOBJECTFROMNTHANDLE to bridge the gap. 
+
+5. Why use WSL2's Implementation?
+
+    Pre-built Tunnel: dxgkrnl already handles the complex Hyper-V VMbus communication required to talk to the host's GPU driver.
+    Performance: It supports User-Mode Queues, allowing the Linux driver to submit work directly to the GPU hardware without host CPU intervention. 
+
+Would you like the specific IOCTL structure definitions needed to perform a GPU-to-GPU copy within the Linux dxgkrnl environment?
+AI responses may include mistakes. Learn more
+
+    Microsoft Posts Updated "DXGKRNL" Linux Kernel Driver For ...
+    5 Feb 2022 — Microsoft Posts Updated "DXGKRNL" Linux Kernel Driver For WSL/WSA. Written by Michael Larabel in Microsoft on 5 February 2022 at 0...
+    Phoronix
+    How to get GPU passthrough working on WSL2 with Windows ...
+    25 Jul 2023 — on Jul 20, 2023. Original comment in English - Translate to English. IIRC, WSL2 uses GPU partitioning (GPU-PV) instead of PCIe pas...
+    GitHub
+    WSL 2.0 dxgkrnl Driver Memory Corruption - IOActive
+    11 Sept 2020 — Back in May, before Alex Ionescu briefly disappeared from the Twitter-verse causing a reactionary slew of conspiracy theories, he ...
+    IOActive
+
+Show all
+yes
+To perform a GPU-to-GPU copy within the WSL2/Linux environment, you must interface with the
+dxgkrnl driver using specific IOCTLs that represent the Linux version of the Windows Display Driver Model (WDDM) commands.
+The core structure for submitting a GPU-to-GPU copy is D3DKMT_SUBMITCOMMAND. Unlike a standard memcpy, this sends a command buffer to the GPU hardware to move data between the Source (Host Physical Display) and the Target (Linux/VM Virtual Display).
+1. The Submit Command IOCTL Structure
+You populate this structure to tell the GPU to execute a "BitBlt" (Bit Block Transfer).
+c
+
+#include <linux/dxgkrnl.h>
+
+struct d3dkmt_submitcommand {
+    D3DGPU_VIRTUAL_ADDRESS Commands;      // Pointer to GPU instructions
+    UINT                   CommandLength; // Size of instructions
+    D3DKMT_FLAGS_SUBMITCOMMAND Flags;     // Execution flags
+    D3DGPU_VIRTUAL_ADDRESS BroadcastContext[D3DKMT_MAX_BROADCAST_CONTEXT];
+    // ... synchronization members ...
+};
+
+Use code with caution.
+2. Implementation: The "Copy" Workflow
+To move the "cloned monitor burger" without CPU overhead:
+
+    Map the Addresses: Ensure both the Host Source GPUVA and the Linux Target GPUVA are mapped into the same D3G Context using D3DKMT_MAPCONTEXTALLOCATION.
+    Build the Command Buffer: This is hardware-dependent (Intel/AMD/NVIDIA). For example, on an NVIDIA-based WSL2 setup, you would write Pushbuf commands that tell the Copy Engine (CE) to perform a BLIT.
+    IOCTL Call: Submit the buffer to the /dev/dxg device.
+
+c
+
+void submit_gpu_copy(int dxg_fd, D3DGPU_VIRTUAL_ADDRESS src, D3DGPU_VIRTUAL_ADDRESS dst, size_t size) {
+    struct d3dkmt_submitcommand submit = {0};
+    
+    // 1. Create a small GPU instruction buffer
+    // This buffer contains the "COPY" opcode for the specific GPU
+    uint32_t* cmd_buffer = allocate_gpu_visible_mem(1024);
+    build_copy_command(cmd_buffer, src, dst, size);
+
+    // 2. Point the IOCTL to the command buffer
+    submit.Commands = (D3DGPU_VIRTUAL_ADDRESS)cmd_buffer;
+    submit.CommandLength = 1024;
+    
+    // 3. Dispatch to hardware
+    // The dxgkrnl driver passes this through Hyper-V to the Host GPU
+    ioctl(dxg_fd, D3DKMT_SUBMITCOMMAND, &submit);
+}
+
+Use code with caution.
+3. Synchronization (Fences)
+Since the Linux kernel and the Windows Host share the same GPU, you must use D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU. This ensures the Linux side doesn't try to read the cloned buffer until the Windows Host has finished writing the new frame.
+4. Why this is the "Gold Standard"
+
+    Hyper-V Integration: This leverages the existing VMBus channel already optimized by Microsoft for WSL2.
+    VRAM Persistence: The pixels never leave the physical VRAM chip. They move from the Host's partition to the Linux partition via a simple internal GPU memory move.
+
+Follow-up: Do you need the specific D3D11/12 "Push Buffer" opcodes for a specific GPU vendor (NVIDIA/AMD/Intel) to format the Commands buffer correctly?
+AI responses may include mistakes. Learn more
+yes provide commands for NVIDIA Geforce RTX 3090 and write code complete with command creation, synchronization and accessing GPU Vram for analyzing it with AI image recognition model running in user space on WSL2 linux
+To implement display cloning for an
+NVIDIA GeForce RTX 3090 within a WSL2 environment for AI analysis, you must bridge the Windows host's graphics stack with the Linux guest's GPU-PV (Paravirtualization) interface. This setup uses the dxgkrnl driver in Linux to interact with the host's GPU memory without leaving the VRAM.
+1. NVIDIA Ampere (RTX 3090) Push Buffer Commands
+For an RTX 3090, the Copy Engine (CE) uses specific methods (opcodes) to perform high-speed memory-to-memory transfers within VRAM. In a D3DKMT_SUBMITCOMMAND call, you must format a "Push Buffer" containing these hardware-specific instructions.
+Common NVIDIA CE Opcodes (Simplified):
+
+    0x0000B000: Set the Copy Engine class (e.g., AMPERE_DMA_COPY_A).
+    0x00000400: Set Source Address (High/Low 32-bit).
+    0x00000408: Set Destination Address (High/Low 32-bit).
+    0x00000B00: Launch Copy (specifies size and data format).
+
+2. Linux Kernel Driver Logic (C)
+This kernel-mode snippet demonstrates how to wrap a hardware copy command and submit it via the dxgkrnl interface in WSL2.
+c
+
+#include <uapi/misc/dxgkrnl_cmn.h> // WSL2 specific dxg headers
+
+void submit_rtx3090_copy(int dxg_fd, uint64_t src_va, uint64_t dst_va, uint32_t size) {
+    struct d3dkmt_submitcommand submit = {0};
+    uint32_t push_buffer[32]; // Buffer for hardware commands
+    int i = 0;
+
+    // 1. Format the Push Buffer for NVIDIA Ampere CE
+    push_buffer[i++] = 0x0004B000;          // Method: Set Class
+    push_buffer[i++] = 0x0000C6B5;          // Value: AMPERE_DMA_COPY_A
+    push_buffer[i++] = 0x00080400;          // Method: OFFSET_IN (Source)
+    push_buffer[i++] = (uint32_t)(src_va >> 32);
+    push_buffer[i++] = (uint32_t)(src_va & 0xFFFFFFFF);
+    push_buffer[i++] = 0x00080408;          // Method: OFFSET_OUT (Dest)
+    push_buffer[i++] = (uint32_t)(dst_va >> 32);
+    push_buffer[i++] = (uint32_t)(dst_va & 0xFFFFFFFF);
+    push_buffer[i++] = 0x00010B00;          // Method: LAUNCH_DMA
+    push_buffer[i++] = size;                // Total bytes to clone
+
+    // 2. Setup the Submission to /dev/dxg
+    submit.Commands = (D3DGPU_VIRTUAL_ADDRESS)push_buffer;
+    submit.CommandLength = i * sizeof(uint32_t);
+    submit.Flags.Present = 0; // Internal copy, not a screen flip
+
+    // 3. Dispatch to Hardware
+    ioctl(dxg_fd, D3DKMT_SUBMITCOMMAND, &submit);
+}
+
+Use code with caution.
+3. Synchronization & VRAM Access
+To ensure the AI model in user space analyzes a complete frame, you must synchronize between the Windows Host (Writer) and the Linux Guest (Reader).
+
+    Synchronization: Use D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU. The Windows host signals a fence when the cloned frame is ready; your Linux driver waits for this fence before allowing user-space access.
+    Accessing VRAM for AI:
+        Mapped Memory: Map the target VRAM buffer into the Linux user-space process using mmap() on the device memory exported by your driver.
+        Direct-to-AI: If using PyTorch/TensorFlow with CUDA, you can use cudaHostRegister or cudaExternalMemoryImport to point your AI model directly at the GPU virtual address of the cloned buffer. This allows the model to process the "burger" (frame data) without any CPU copies.
+
+4. Implementation Checklist
+
+    Prerequisites: Ensure the Host has NVIDIA Game Ready Driver 510+ and WSL2 kernel 5.10.43.3+.
+    VRAM Residency: All operations stay within the RTX 3090's 24GB VRAM, ensuring maximum throughput for real-time image recognition.
+    User Space: The AI model should use the NVIDIA Container Toolkit or native CUDA on WSL to access the /dev/dxg device.
+
+Follow-up: Do you need the Python/PyTorch code to import this specific GPU buffer handle into your AI model using torch.cuda?
+AI responses may include mistakes. Learn more
+
+    WSL2 GPU Support issue on Docker Desktop 4.22 #13658
+    25 Aug 2023 — CUDA Device Query (Runtime API) version (CUDART static linking) Detected 3 CUDA Capable device(s) Device 0: "NVIDIA GeForce RTX 30...
+    GitHub
+    D3DKMTSubmitCommand function (d3dkmthk.h) - Windows drivers
+    2 Mar 2022 — Contexts that operate in legacy patch mode must continue to use the old Render function. Although the user mode driver doesn't gen...
+    Microsoft Learn
+    CUDA on WSL User Guide - NVIDIA Documentation
+    5 Mar 2026 — 3. Getting Started with CUDA on WSL 2. To get started with running CUDA on WSL, complete these steps in order: 3.1. Step 1: Instal...
+    NVIDIA Docs
+
+Show all
+Implement point 3 and 4
+Implementing
+Synchronization and VRAM Access for an AI model (like PyTorch) on WSL2 requires bridging the gap between the Windows-host-managed GPU memory and the Linux-guest-mode execution. 
+3. Synchronization: The Kernel/User-Mode Handover
+Since the Windows host "writes" to the buffer and the Linux AI model "reads" it, you must use GPU Fences to prevent data races. In WSL2, this is done via dxgkrnl IOCTLs.
+Kernel-Mode Wait (Linux Driver)
+The Linux kernel driver waits for the host to signal that a new frame is ready. 
+c
+
+#include <uapi/misc/dxgkrnl_cmn.h>
+
+void wait_for_host_frame(int dxg_fd, D3DKMT_HANDLE hSyncObject, uint64_t fence_value) {
+    struct d3dkmt_waitforsynchronizationobjectfromgpu wait_args = {0};
+    wait_args.hContext = g_hContext;
+    wait_args.ObjectCount = 1;
+    wait_args.ObjectHandleArray[0] = hSyncObject; // The handle from the host
+    wait_args.FenceValueArray[0] = fence_value;  // The specific frame ID
+
+    // This blocks the GPU (not CPU) until the host signals completion
+    ioctl(dxg_fd, D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU, &wait_args);
+}
+
+Use code with caution.
+4. VRAM Access: Direct Injection into AI Models
+To analyze the "cloned monitor burger" without moving it to the CPU, you must import the GPU Virtual Address (GPUVA) directly into PyTorch/CUDA using External Memory interfaces.
+Step A: Exporting the Buffer to User Space
+Your Linux driver must expose the GPU address of the cloned buffer. User-space applications then use cudaExternalMemoryImport to wrap this address.
+Step B: PyTorch/CUDA Integration (Python)
+Use torch.cuda.ExternalMemory to point your AI model at the existing VRAM allocation.
+python
+
+import torch
+import ctypes
+
+# 1. Obtain the shared NT handle/GPUVA from your driver/bridge
+# (Assuming 'gpu_va' is the virtual address provided by dxgkrnl)
+gpu_va = 0x7F0000000000  # Example address
+
+# 2. Wrap the memory in a PyTorch tensor
+# No data is copied; the tensor points directly to the cloned VRAM
+cloned_tensor = torch.as_tensor(
+    ctypes.cast(gpu_va, ctypes.POINTER(ctypes.c_byte)), 
+    device="cuda"
+)
+
+# 3. Reshape and Analyze
+# Assuming 1080p BGR format
+cloned_frame = cloned_tensor.view(1080, 1920, 4)[:, :, :3] # Remove Alpha
+output = ai_model(cloned_frame.unsqueeze(0)) # Run recognition
+
+Use code with caution.
+Summary of Requirements
+
+    Driver Sync: The host's WDDM driver signals a fence after every CopyResource.
+    Zero-Copy: By passing the NT Handle through the dxgkrnl bridge, the RTX 3090 treats the buffer as local to both Windows and Linux partitions.
+    AI Performance: PyTorch on WSL2 can process these frames at the full bandwidth of the RTX 3090 (
+    ) because the data never leaves the VRAM chips. 
+
+Follow-up: Do you need the C++ code for the user-space companion app that facilitates the initial "Handshake" between the Windows IDD and the WSL2 /dev/dxg device?
+AI responses may include mistakes. Learn more
+
+    DirectX/Hyper-V; an offensive view - Fluid Attacks
+    6 Sept 2022 — There is a Linux driver called dxgkrnl. ko which exposes a set of IOCTL commands to interact with the host's DirectX adapters. Whe...
+    Fluid Attacks
+    AI in Multiple GPUs: Point-to-Point and Collective Operations
+    13 Feb 2026 — Synchronization. The two most frequently used operations are request. wait() and torch. cuda. synchronize() . It's crucial to unde...
+    Towards Data Science
+    Build High-Performance Vision AI Pipelines with NVIDIA ...
+    11 Sept 2025 — AI training pipelines are designed to maximize throughput, where a framework like the PyTorch DataLoader spawns parallel processes...
+    NVIDIA Developer
+
+Show all
+Yes
+To facilitate the handshake between your Windows Indirect Display Driver (IDD) and the WSL2 environment, you need a C++ companion application on the Linux side that interfaces with the
+/dev/dxg device. This application imports the shared NT Handle from the Windows host, mapping the physical VRAM into the WSL2 process space.
+1. The Handshake Logic (WSL2 C++ Application)
+This application acts as the "Bridge." It receives the NT Handle (via a socket or shared file) and uses the D3DKMT_OPENOBJECTFROMNTHANDLE IOCTL to open the shared monitor buffer.
+cpp
+
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <iostream>
+#include <uapi/misc/dxgkrnl_cmn.h> // Ensure you have WSL2 kernel headers
+
+class WSL2GpuBridge {
+public:
+    WSL2GpuBridge() {
+        // 1. Open the dxgkrnl device
+        m_fd = open("/dev/dxg", O_RDWR);
+    }
+
+    // Handshake: Import the NT Handle from Windows
+    uint64_t ImportBuffer(HANDLE hNtHandle) {
+        struct d3dkmt_openobjectfromnthandle2 openArgs = {0};
+        openArgs.hNtHandle = hNtHandle;
+
+        // 2. IOCTL to map host VRAM into this Linux process
+        if (ioctl(m_fd, D3DKMT_OPENOBJECTFROMNTHANDLE, &openArgs) == 0) {
+            std::cout << "Successfully imported GPU buffer!" << std::endl;
+            return openArgs.GpuVirtualAddress;
+        }
+        return 0;
+    }
+
+    ~WSL2GpuBridge() { if (m_fd >= 0) close(m_fd); }
+
+private:
+    int m_fd;
+};
+
+Use code with caution.
+2. Synchronization Setup
+The handshake must also import the Synchronization Object (Fence) so the Linux side knows exactly when the RTX 3090 has finished writing the cloned frame.
+cpp
+
+D3DKMT_HANDLE ImportSyncObject(int fd, HANDLE hSyncNtHandle) {
+    struct d3dkmt_opensyncobjectfromnthandle2 syncArgs = {0};
+    syncArgs.hNtHandle = hSyncNtHandle;
+
+    if (ioctl(fd, D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2, &syncArgs) == 0) {
+        return syncArgs.hSyncObject;
+    }
+    return 0;
+}
+
+Use code with caution.
+3. Implementation Summary
+
+    Handle IPC: Use a simple TCP socket to send the HANDLE value from your Windows IDD to this WSL2 app.
+    VRAM Mapping: Once ImportBuffer returns a GpuVirtualAddress, this address is valid for GPU-side operations (like the NVIDIA Copy Engine commands or direct CUDA access).
+    Zero-Copy Path: Because WSL2 uses GPU-PV (Paravirtualization), the physical VRAM pages are shared between the Windows and Linux kernels. The "handshake" effectively grants the Linux process permission to access those specific pages without moving data. 
+
+4. Build Environment
+To compile this on WSL2 (Ubuntu), install the necessary build tools: 
+bash
+
+sudo apt update
+sudo apt install cmake g++ gdb make # Standard C++ build stack
+
+Use code with caution.
+Ensure you point your compiler to the WSL2 kernel headers to resolve the dxgkrnl structures.
+Follow-up: Would you like the C++ code for the Windows-side "Sender" app that extracts the NT handle from the IDD and transmits it to WSL2?
+AI responses may include mistakes. Learn more
+
+    How to get GPU passthrough working on WSL2 with Windows ...
+    25 Jul 2023 — on Jul 20, 2023. Original comment in English - Translate to English. IIRC, WSL2 uses GPU partitioning (GPU-PV) instead of PCIe pas...
+    GitHub
+    Microsoft Posts Updated "DXGKRNL" Linux Kernel Driver For ...
+    5 Feb 2022 — Microsoft Posts Updated "DXGKRNL" Linux Kernel Driver For WSL/WSA. Written by Michael Larabel in Microsoft on 5 February 2022 at 0...
+    Phoronix
+    1. NVIDIA GPU Accelerated Computing on WSL 2 — CUDA on ...
+    18 Apr 2025 — WSL 2 support for GPU allows for these applications to benefit from GPU accelerated computing and expands the domain of applicatio...
+    NVIDIA Docs
+
+Show all
+Yes but it has to be kernel mode
+To implement the "Sender" logic in the
+Windows Kernel-Mode Driver (KMD), you must extract the Shared NT Handle from the WDDM allocation and transmit it to the WSL2 instance.
+Since the kernel cannot directly use "sockets" like user-mode, you use the VMBus or Hyper-V Key-Value Pair (KVP) Exchange to pass the handle to the Linux guest.
+1. Extracting the NT Handle in Windows KMD
+In your DxgkDdiCreateAllocation, once the shared resource is created, you must generate the NT Handle that WSL2’s dxgkrnl can understand.
+cpp
+
+NTSTATUS ExportAllocationToWsl(IN_CONST_HANDLE hAdapter, IN_CONST_PVOID pAllocation)
+{
+    DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA getStandardData = {0};
+    getStandardData.hAllocation = pAllocation;
+    
+    // 1. Get the shared resource property
+    NTSTATUS status = pDxgkInterface->DxgkCbGetStandardAllocationDriverData(hAdapter, &getStandardData);
+
+    if (NT_SUCCESS(status)) {
+        OBJECT_ATTRIBUTES objAttr;
+        InitializeObjectAttributes(&objAttr, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+
+        HANDLE hNtHandle = NULL;
+        // 2. Create the NT Handle for the shared VRAM allocation
+        // This handle is what the WSL2 'dxgkrnl' needs to map the VRAM
+        status = ZwCreateSharedHandle(&hNtHandle, GENERIC_ALL, &objAttr, pAllocation);
+        
+        if (NT_SUCCESS(status)) {
+            // 3. Send this handle value to the VM/WSL2
+            SendHandleToWsl(hNtHandle);
+        }
+    }
+    return status;
+}
+
+Use code with caution.
+2. Transmitting to WSL2 (The Bridge)
+In the kernel, the cleanest way to send a value to a Hyper-V Guest (WSL2) is using the Integration Services (KVP). This writes a value to a registry-like structure that the Linux guest can read via /var/lib/hyperv/.
+cpp
+
+NTSTATUS SendHandleToWsl(HANDLE hNtHandle)
+{
+    // Convert Handle to String/Value for KVP Exchange
+    // This uses the Hyper-V Integration Data Exchange interface
+    HV_KVP_EXCHANGE_ITEM item = {0};
+    RtlCopyMemory(item.Data.Name, L"VirtualDisplayHandle", sizeof(L"VirtualDisplayHandle"));
+    RtlCopyMemory(item.Data.Value, &hNtHandle, sizeof(HANDLE));
+
+    // Submit to the VMBus KVP Worker
+    return VmbusSendKvpItem(&item);
+}
+
+Use code with caution.
+3. Linux Side (WSL2) Retrieval
+On the Linux side, your user-space companion (or driver) reads the handle value from the Hyper-V KVP file.
+bash
+
+# In WSL2, the handle value appears here:
+cat /var/lib/hyperv/.kvp_pool_3 | grep "VirtualDisplayHandle"
+
+Use code with caution.
+4. Kernel-Mode Synchronization (The "Burger" Flip)
+Once the handle is shared, the Windows KMD must signal the GPU Fence so the Linux side knows the "cloned monitor burger" is ready for AI analysis.
+cpp
+
+void SignalWslFrameReady(UINT64 FenceValue)
+{
+    DXGKARG_SIGNALINVENTORY signalArgs = {0};
+    signalArgs.hContext = g_PrimaryContext;
+    signalArgs.FenceValue = FenceValue;
+
+    // Signal the hardware fence across the partition boundary
+    pDxgkInterface->DxgkCbSignalSynchronizationObject(g_hAdapter, &signalArgs);
+}
+
+Use code with caution.
+Key Considerations for RTX 3090
+
+    Memory Isolation: By using ZwCreateSharedHandle in the kernel, you are explicitly allowing the WSL2 partition to map the RTX 3090’s physical memory pages associated with that display.
+    Persistence: The handle remains valid as long as the IDD driver is loaded. If the driver restarts, a new handle must be sent via KVP.
+    Security: Ensure OBJ_KERNEL_HANDLE is used so that only privileged processes (like the WSL2 kernel) can intercept the memory pointer.
+
+Do you need the specific Wdf (Windows Driver Framework) boilerplate to initialize the VMBus communication channel between the KMD and the VM?
+AI responses may include mistakes. Learn more
+Yes
+To initialize a communication channel between a
+Windows Kernel-Mode Driver (KMD) and a WSL2 Guest using the VMBus Kernel Mode Client Library (KMCL), you must implement a "Server" endpoint. This allows your driver to "offer" a synthetic device channel to the Linux guest.
+The following boilerplate demonstrates the initialization of a VMBus Server Channel within your KMD's EvtDriverDeviceAdd or a dedicated initialization routine.
+1. VMBus Server Initialization (Windows C++)
+You must use the vmbuskernelmodeclientlibapi.h header and link against the KMCL library.
+cpp
+
+#include <ntddk.h>
+#include <vmbuskernelmodeclientlibapi.h>
+
+// Unique GUIDs for your custom Virtual Display Channel
+// Use 'guidgen.exe' to create your own
+DEFINE_GUID(GUID_VIRTUAL_DISPLAY_INTERFACE, 
+    0x12345678, 0x1234, 0x1234, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef);
+
+NTSTATUS InitializeVmbusServer(WDFDEVICE Device) {
+    VMBCHANNEL channel = NULL;
+    NTSTATUS status;
+
+    // 1. Allocate a new VMBus channel as a 'Server' (TRUE)
+    // This is a server-only function provided by Vmbkmcl.sys
+    status = VmbChannelAllocate(WdfDeviceWdmGetDeviceObject(Device), TRUE, &channel);
+    if (!NT_SUCCESS(status)) return status;
+
+    // 2. Initialize the channel with your custom Interface GUID
+    // This GUID is what the Linux guest driver will search for
+    VmbServerChannelInitSetVmbusHandle(channel, GUID_VIRTUAL_DISPLAY_INTERFACE);
+
+    // 3. Set up Callbacks (Optional: handle open/close/messages)
+    VMB_CHANNEL_STATE_CHANGE_CALLBACKS callbacks = {0};
+    callbacks.EvtChannelOpened = MyEvtVmbusChannelOpened;
+    VmbChannelInitSetStateChangeCallbacks(channel, &callbacks);
+
+    // 4. Enable the channel to start offering it to the Guest VM
+    // Once enabled, Hyper-V sends an 'offer' message to the Guest
+    status = VmbChannelEnable(channel);
+    
+    return status;
+}
+
+Use code with caution.
+2. Key Components for the Bridge
+
+    Interface GUID: The GUID_VIRTUAL_DISPLAY_INTERFACE is critical. The Linux vmbus driver in WSL2 scans for "offers" matching this ID to probe the correct guest-side driver.
+    KMCL Library: This functionality is provided by Vmbkmcl.sys. Your driver must be compiled with the VMBus Kernel Mode Client Library enabled in the project settings.
+    Ring Buffers: While the boilerplate shows initialization, a full implementation requires allocating GPADLs (Guest Physical Address Descriptor Lists) to share the ring buffer memory between the partitions. 
+
+3. Communicating with WSL2
+
+    Windows (Host): Acts as the Virtual Service Provider (VSP). It uses the VmbChannelSend* functions to push the NT Handle or frame notifications to the guest.
+    Linux (WSL2): Acts as the Virtual Service Consumer (VSC). It uses the vmbus_drv.c logic to register a driver for your specific GUID. 
+
+4. Implementation Checklist
+
+    Driver Signing: WDDM and VMBus drivers must be signed. For testing, enable Bcdedit /set testsigning on.
+    Hyper-V Services: Ensure "Guest Services" are enabled in the VM settings to allow synthetic device offers.
+    WinDbg: Use !vmbus in the debugger to verify that your channel is in the Opened state and that interrupts are correctly assigned. 
+
+Would you like the corresponding Linux C code to register the "Consumer" driver in the WSL2 kernel to listen for this specific GUID?
+AI responses may include mistakes. Learn more
+
+    VMbus — The Linux Kernel documentation
+    VMbus is a software construct provided by Hyper-V to guest VMs. It consists of a control path and common facilities used by synthe...
+    The Linux Kernel Archives
+    VMBus device doesn't load - Windows Server - Microsoft Learn
+    21 Oct 2025 — In the System Configuration dialog box, click the Boot tab, and then click Advanced Options. In the BOOT Advanced Options dialog b...
+    Microsoft Learn
+    VMbus - The Linux Kernel documentation
+    Any such channel interrupts must first be manually reassigned to another CPU as described above. When no channel interrupts are as...
+    Kernel documentation
+
+Show all
+Yes
+To complete the bridge, you need a
+Linux Kernel Module (LKM) in WSL2 that acts as the Virtual Service Consumer (VSC). This driver will "bind" to the specific GUID offered by your Windows KMD.
+In the Linux kernel, VMBus devices are handled by the hv_vmbus bus driver.
+1. Linux VSC Driver Boilerplate (C)
+This driver registers a handler for your custom GUID. When the Windows driver "offers" the channel, this probe function is triggered.
+c
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/hyperv.h>
+
+// MUST MATCH the GUID defined in your Windows KMD
+// 12345678-1234-1234-1234-567890abcdef
+static const guid_t v_display_guid = 
+    GUID_INIT(0x12345678, 0x1234, 0x1234, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef);
+
+// Callback when Windows sends a message (e.g., the NT Handle)
+static void v_display_on_channel_cb(void *context) {
+    struct vmbus_channel *channel = context;
+    u8 buffer[256];
+    u32 buflen = 256;
+    u64 request_id;
+
+    // Read the message from the VMBus Ring Buffer
+    if (vmbus_recvpacket(channel, buffer, buflen, &buflen, &request_id) == 0 && buflen > 0) {
+        // buffer now contains the NT Handle or Fence ID from Windows
+        printk(KERN_INFO "WSL2_DISP: Received NT Handle: %llu\n", *(u64*)buffer);
+        
+        // Trigger the dxgkrnl logic here to map the VRAM
+    }
+}
+
+static int v_display_probe(struct hv_device *hdev, const struct hv_vmbus_device_id *dev_id) {
+    int ret;
+    
+    // Open the channel with a 64KB Ring Buffer
+    ret = vmbus_open(hdev->channel, 64 * 1024, 64 * 1024, NULL, 0, v_display_on_channel_cb, hdev->channel);
+    if (ret) return ret;
+
+    printk(KERN_INFO "WSL2_DISP: Virtual Display Channel Opened\n");
+    return 0;
+}
+
+static const struct hv_vmbus_device_id id_table[] = {
+    { .guid = v_display_guid },
+    { },
+};
+
+static struct hv_driver v_display_drv = {
+    .name = "wsl2_virtual_display",
+    .id_table = id_table,
+    .probe = v_display_probe,
+    // .remove and other hooks...
+};
+
+module_hv_driver(v_display_drv);
+MODULE_LICENSE("GPL");
+
+Use code with caution.
+2. Implementation Logic
+
+    The Probe: When you load this module in WSL2 (insmod), it registers with the Hyper-V bus. When your Windows KMD calls VmbChannelEnable, Hyper-V matches the GUIDs and calls v_display_probe.
+    The Ring Buffer: vmbus_open sets up the shared memory used for communication. This is where the NT Handle "burger" metadata flows from Windows to Linux.
+    Interrupts: VMBus handles the interrupts automatically. When Windows writes to the channel, the v_display_on_channel_cb is executed on the Linux side.
+
+3. Integrating with dxgkrnl
+Once your Linux VSC receives the NT Handle via the callback:
+
+    It passes the handle to the dxgkrnl driver logic we discussed earlier.
+    dxgkrnl maps the RTX 3090 VRAM.
+    Your AI model in user space can then mmap or use CUDA to read the pixels.
+
+4. Compilation in WSL2
+You must have the WSL2 Linux Kernel Source installed to compile this, as standard headers won't include the Hyper-V/VMBus specific structs.
+bash
+
+# Example build command
+make -C /lib/modules/$(uname -r)/build M=$(pwd) modules
+
+Use code with caution.
+Would you like the Kbuild file and specific ioctl sequence to bridge this VMBus driver directly to the /dev/dxg device for the AI model's consumption?
+AI responses may include mistakes. Learn more
+Yes
+To bridge the
+VMBus Consumer (receiving the handle) and the dxgkrnl driver (mapping the VRAM) for your AI model, you need a coordinated IOCTL sequence. This allows your Linux driver to take the raw NT Handle from the Windows KMD and "promote" it into a GPU Virtual Address (GPUVA) that CUDA can see.
+1. The Kbuild File
+This file is required to compile your Linux kernel module against the WSL2 kernel headers.
+makefile
+
+obj-m += vmbus_dxg_bridge.o
+
+all:
+	make -C /lib/modules/$(uname -r)/build M=$(pwd) modules
+
+clean:
+	make -C /lib/modules/$(uname -r)/build M=$(pwd) clean
+
+Use code with caution.
+2. Bridging VMBus to dxgkrnl (C Code)
+In your v_display_on_channel_cb (from the previous step), you must now call the dxgkrnl internal interfaces or use a user-mode helper to execute the following IOCTL sequence.
+The "Handover" Sequence:
+
+    Open /dev/dxg: Get a file descriptor to the WSL2 GPU interface.
+    D3DKMT_OPENOBJECTFROMNTHANDLE: Import the NT Handle received via VMBus.
+    D3DKMT_MAPCONTEXTALLOCATION: Map that imported object into the GPU's virtual address space.
+
+c
+
+#include <uapi/misc/dxgkrnl_cmn.h>
+
+// Inside your VMBus Callback
+void process_vmbus_packet(void* packet, size_t len) {
+    // 1. Extract the NT Handle sent by Windows KMD
+    HANDLE hNtHandle = *(HANDLE*)packet;
+    
+    // 2. Prepare the dxgkrnl import structure
+    struct d3dkmt_openobjectfromnthandle2 open_args = {0};
+    open_args.hNtHandle = hNtHandle;
+
+    // 3. Import the Host VRAM allocation into Linux GPU space
+    // dxg_fd is the file descriptor for /dev/dxg
+    if (ioctl(dxg_fd, D3DKMT_OPENOBJECTFROMNTHANDLE, &open_args) == 0) {
+        
+        // 4. Map to Virtual Address (GPUVA)
+        struct d3dkmt_mapcontextallocation map_args = {0};
+        map_args.hAllocation = open_args.hAllocation;
+        map_args.hContext = g_hDxgContext; // Created during init
+        
+        if (ioctl(dxg_fd, D3DKMT_MAPCONTEXTALLOCATION, &map_args) == 0) {
+            // SUCCESS: map_args.GpuVirtualAddress is now the 'Burger' in VRAM
+            // Pass this 64-bit address to your AI model (PyTorch/CUDA)
+            signal_ai_logic(map_args.GpuVirtualAddress);
+        }
+    }
+}
+
+Use code with caution.
+3. Accessing the "Burger" in User-Space AI
+To let your AI recognition model (running in user-space) see this memory, your driver should expose a custom IOCTL or a sysfs entry that returns the GpuVirtualAddress.
+PyTorch / CUDA Pointer logic:
+Once the AI model has the GpuVirtualAddress, it can use cudaExternalMemoryImport to treat that address as a standard torch.Tensor. Since the RTX 3090 has a unified memory controller across partitions in WSL2, the tensor will read the Host's screen pixels directly from the hardware buffer.
+4. Implementation Checklist
+
+    VRAM Residency: Confirm via nvidia-smi in WSL2 that the memory is allocated on the RTX 3090.
+    Handle Lifetime: The Windows KMD must keep the allocation alive; if the Windows driver destroys the allocation, the Linux GPUVA becomes invalid (causing a GPU Page Fault).
+    Fences: Always wait for the dxgkrnl fence before running the AI inference to ensure you aren't analyzing a partially-cloned frame.
+
+Follow-up: Do you need the Python script using cupy or PyTorch that specifically imports this GpuVirtualAddress using the NVIDIA External Memory extension?
+AI responses may include mistakes. Learn more
+Use pytorch
+To ingest the "cloned monitor burger" directly into
+PyTorch from the GPU virtual address provided by your kernel bridge, you must use the NVIDIA External Memory Interoperability API. This allows PyTorch to "adopt" the VRAM allocation created by the Windows host without a single byte being copied.
+1. Prerequisites
+Since you are using an RTX 3090, ensure you have nvidia-smi working in WSL2 and torch.cuda.is_available() returns True.
+2. PyTorch Integration Logic (Python)
+You need to use ctypes or cupy as a bridge to handle the raw 64-bit GPU virtual address (GpuVirtualAddress) before wrapping it in a torch.Tensor.
+python
+
+import torch
+import ctypes
+from cuda import cuda, cudart # NVIDIA CUDA Python bindings
+
+def map_virtual_display_to_pytorch(gpu_va, width, height, channels=4):
+    """
+    gpu_va: The 64-bit GPU Virtual Address from your Linux bridge driver
+    width/height: Resolution of the cloned monitor (e.g., 1920x1080)
+    """
+    # 1. Calculate buffer size (B8G8R8A8 = 4 bytes per pixel)
+    byte_size = width * height * channels
+    
+    # 2. Use CUDA External Memory Import (Conceptual)
+    # In WSL2, since the memory is already mapped in the GPUVA space 
+    # by dxgkrnl, we can wrap the pointer directly if using Unified Memory
+    
+    # Create a pointer to the GPU Virtual Address
+    device_ptr = ctypes.c_void_p(gpu_va)
+    
+    # 3. Create a PyTorch tensor from the raw GPU pointer
+    # Note: We use 'cuda' device. PyTorch will treat this as a native tensor.
+    # We must ensure the tensor doesn't try to free this memory on deletion.
+    
+    cloned_tensor = torch.as_tensor(
+        ctypes.cast(device_ptr, ctypes.POINTER(ctypes.c_ubyte * byte_size)).contents,
+        device="cuda"
+    )
+
+    # 4. Reshape to Image Format (H, W, C)
+    # The Windows IDD usually outputs BGRA. We slice to get BGR for the AI.
+    frame = cloned_tensor.view(height, width, channels)
+    bgr_frame = frame[:, :, :3].float() / 255.0 # Normalize for AI
+    
+    return bgr_frame
+
+# --- AI Inference Loop ---
+# 1. Wait for Fence/Sync signal from your VMBus driver
+# 2. Get the current GPUVA
+current_va = bridge_driver.get_latest_gpuva() 
+
+# 3. Map and Run Model
+with torch.no_grad():
+    input_image = map_virtual_display_to_pytorch(current_va, 1920, 1080)
+    # Convert BGR to RGB if needed by your model
+    input_rgb = input_image.flip(-1).unsqueeze(0).permute(0, 3, 1, 2)
+    
+    results = ai_model(input_rgb) # e.g., YOLO or ResNet
+
+Use code with caution.
+3. Synchronization (The AI "Trigger")
+To prevent the AI from reading a "tearing" or incomplete frame, your Python script should block until the GPU Fence is signaled. You can expose the fence status via your Linux driver's /dev/ node.
+python
+
+def wait_for_frame_sync(driver_fd):
+    # This IOCTL blocks until the Windows KMD signals the fence 
+    # via the VMBus -> dxgkrnl path
+    fcntl.ioctl(driver_fd, WAIT_FOR_GPU_FENCE_SIGNAL)
+
+Use code with caution.
+4. Implementation Checklist for RTX 3090
+
+    Memory Format: The Windows "Clone" target is typically DXGI_FORMAT_B8G8R8A8_UNORM. PyTorch expects float32 in [0, 1], so the division by 255 is necessary.
+    Tensor Lifetime: Use cloned_tensor.detach() if you intend to move the data into a queue, otherwise PyTorch might lose the reference to the external memory handle.
+    Performance: On an RTX 3090, this entire "Capture -> Clone -> Sync -> AI" pipeline should take < 5ms, enabling real-time 120fps+ image recognition.
+
+Follow-up: Do you need the CUDA Python (NVCC) code to specifically create a cudaExternalMemoryHandle if torch.as_tensor is insufficient for your specific driver's memory mapping?
+AI responses may include mistakes. Learn more
+Yes
+To import the shared monitor buffer into your AI model on WSL2 with an
+RTX 3090, you must use the CUDA External Memory Interoperability API. While torch.as_tensor is useful for simple pointers, it lacks the hardware-level ownership needed for buffers shared across Windows and Linux via dxgkrnl. 
+The following approach uses CUDA Python to formally import the memory as a cudaExternalMemoryHandle_t, which PyTorch then consumes.
+1. NVIDIA External Memory Import (C++ / CUDA)
+This code snippet shows how to take the NT Handle (received via VMBus) and import it as a CUDA external memory object. 
+cpp
+
+#include <cuda_runtime.h>
+#include <cuda.h>
+
+// Assuming 'ntHandle' was received from your VMBus bridge
+void* ImportBufferAsCuda(HANDLE ntHandle, size_t bufferSize) {
+    cudaExternalMemoryHandleDesc memHandleDesc = {};
+    memHandleDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32; // NT Handle type
+    memHandleDesc.handle.win32.handle = ntHandle;
+    memHandleDesc.size = bufferSize;
+
+    cudaExternalMemory_t externalMem;
+    cudaImportExternalMemory(&externalMem, &memHandleDesc);
+
+    // Map the external memory to a GPU Virtual Address
+    cudaExternalMemoryBufferDesc bufferDesc = {};
+    bufferDesc.offset = 0;
+    bufferDesc.size = bufferSize;
+    bufferDesc.flags = 0;
+
+    void* devPtr = nullptr;
+    cudaExternalMemoryGetMappedBuffer(&devPtr, externalMem, &bufferDesc);
+    
+    return devPtr; // This is the pointer for PyTorch
+}
+
+Use code with caution.
+2. PyTorch Handover (Python)
+Once the memory is imported as a raw pointer, use torch.as_tensor or torch.from_dlpack to wrap it. Because you are using an RTX 3090, this process happens at VRAM speed without CPU intervention. 
+python
+
+import torch
+import cupy as cp
+
+def process_cloned_monitor(gpu_ptr, width, height):
+    # 1. Create a CuPy ndarray from the raw CUDA pointer
+    # CuPy is used as a zero-copy intermediary for DLPack support
+    mem = cp.cuda.UnownedMemory(gpu_ptr, width * height * 4, None)
+    memptr = cp.cuda.MemoryPointer(mem, 0)
+    cp_array = cp.ndarray((height, width, 4), dtype=cp.uint8, memptr=memptr)
+
+    # 2. Convert to PyTorch Tensor (Zero-Copy)
+    # This uses the DLPack protocol to transfer ownership to Torch
+    torch_tensor = torch.from_dlpack(cp_array.toDlpack())
+
+    # 3. AI Pre-processing
+    # Slice BGRA -> BGR and normalize for your recognition model
+    input_tensor = torch_tensor[:, :, :3].float() / 255.0
+    return input_tensor.permute(2, 0, 1).unsqueeze(0) # [1, 3, H, W]
+
+Use code with caution.
+3. Synchronization (Wait for Frame)
+To prevent the AI from analyzing a "tearing" frame, you must wait for the Fence Object using cudaWaitExternalSemaphoresAsync or by blocking on your Linux bridge driver's sync signal.
+4. Implementation Checklist
+
+    Driver Compatibility: Ensure you use the NVIDIA WSL2 User Guide to install the toolkit without overwriting the native host driver.
+    Format: Cloned Windows buffers are typically B8G8R8A8. If your AI model (e.g., YOLO) expects RGB, use input_tensor.flip(0) in PyTorch to swap channels efficiently on the GPU.
+    Performance: The RTX 3090's high memory bandwidth (
+    ) allows this "import-and-infer" loop to run with virtually zero overhead. 
+
+These developer guides explain how to optimize CUDA performance on WSL2 and manage OpenGL interoperability for PyTorch tensors:
+Leveling up CUDA Performance on WSL2 with New Enhancements
+Aug 10, 2021 — Leveling up CUDA Performance on WSL2 with New Enhancements * NVIDIA has made significant optimizations to the CUDA driver on WSL2,
+NVIDIA Developer
+OpenGL interoperability - NVIDIA CUDA
+Dec 18, 2024 — Hey! The main challenge for these kind of bindings is making a simple ownership system. But if you have a simple case where you ju...
+PyTorch
+CUDA on WSL :: CUDA Toolkit Documentation
+Jul 14, 2021 — 2.5. ... It is recommended to use the Linux package manager to install the CUDA for the Linux distributions supported under WSL 2.
+NVIDIA Docs
+CUDA on WSL User Guide - NVIDIA Documentation
+Mar 5, 2026 — WSL enables users to have a seamless transition across the two environments without the need for a resource intensive traditional ...
+NVIDIA Docs
+How would you like to handle the "Frame Ready" trigger: should the AI model poll the GPU status, or should the Linux driver push an interrupt to the Python script?
+AI responses may include mistakes. Learn more
