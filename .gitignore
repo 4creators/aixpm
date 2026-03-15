@@ -1,0 +1,27 @@
+# Visual Studio
+.vs/
+*.user
+
+# Build outputs
+x64/
+ARM64/
+Debug/
+Release/
+capdrv/x64/
+capdrv/ARM64/
+capdrv/Debug/
+capdrv/Release/
+capdrv/capdrv/x64/
+capdrv/capdrv/ARM64/
+
+# Build artifacts
+*.log
+*.tlog
+*.recipe
+*.cer
+*.pdb
+*.obj
+*.ilk
+*.idb
+*.sys
+*.cat
